@@ -59,7 +59,7 @@ make cad OPENSCAD=openscad      # Homebrew or any other OpenSCAD on your PATH
 ```
 
 This writes `case.stl`, `stick_plate.stl`, `stick_carrier.stl`, `knob.stl`,
-`bottom.stl` and `bat_lid.stl` (18650 battery lid) into `cad/`. STLs are not tracked in git. `cad/keyboard.3mf` holds the print settings.
+`bottom.stl` and `socket_holder.stl` (hot-swap holder, print 24) into `cad/`. STLs are not tracked in git. `cad/keyboard.3mf` holds the print settings.
 
 To rebuild the turntable GIF in the Overview, run `make -C cad demo OPENSCAD=openscad` (needs ImageMagick).
 
