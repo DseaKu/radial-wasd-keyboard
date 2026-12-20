@@ -16,7 +16,6 @@
 //    "stick_carrier" printed "PCB" the stick's pins go through; screws to
 //                  the posts from below; prints flat
 //    "bottom"      bottom plate, screws into the case; prints flat
-//    "socket_holder" hot-swap holder for one MX switch + Kailh socket; print 24
 //    "assembly"    everything with dummy switches, caps, stick, MCU
 //    "top_view"    2D layout check
 //
@@ -29,7 +28,7 @@
 // =====================================================================
 
 /* [Part] */
-part = "assembly"; // [assembly, case, stick_plate, stick_carrier, knob, bottom, socket_holder, top_view]
+part = "assembly"; // [assembly, case, stick_plate, stick_carrier, knob, bottom, top_view]
 show_dummies = true;
 // look inside: cut the assembly horizontally, everything above this height is removed (60 = no cut)
 cut_z = 60; // [0:0.5:60]
@@ -46,7 +45,7 @@ nrows = 4; // 0 = front (bottom row) .. 3 = number row
 centercol = 3; // flattest column (middle finger)
 // column stagger [x, y, z] per column, pinky .. inner index (dactyl/Charybdis defaults)
 col_offset = [[0, -12, 5.64], [0, -12, 5.64], [0, 0, 0], [0, 2.82, -4.5], [0, 0, 0], [0, 0, 0]];
-key_clear = 2; // free space under the switch pins + wiring, above the floor
+key_clear = 3.25; // free space under the switch pins for the soldered wires, above the floor (3.25 = same height as with hot-swap holders)
 
 /* [Socket support — for printing the case on its side] */
 // Thin sheets close the switch holes and the stick opening, so the slicer
@@ -75,25 +74,6 @@ sw_top = MX ? [15.6, 6.6] : [15, 3]; // housing above the plate (width, height)
 sw_body = MX ? 5.0 : clip_t + 2.2; // housing below the plate top
 sw_pins = MX ? 3.3 : 2.65; // pins below the housing
 
-/* [Hot-swap (MX)] */
-// One printed holder per switch carries a Kailh MX hot-swap socket. Push the
-// switch into the plate, push the holder onto its pins from below, glue the
-// holder's two side walls to the underside of the plate. Wires are soldered
-// to the socket pads once; switches then pull out from the top.
-hotswap = true;
-hs_size = 17.2; // holder outline (stays clear of the webs between columns)
-hs_spacer = 1.6; // plate between switch and socket (like a PCB)
-hs_slot = 2.0; // slot for the socket (socket ~1.85 high)
-hs_floor = 1.0; // floor under the socket
-hs_wall = 1.4; // side walls up to the plate underside (glue faces)
-hs_fit = 0.15; // play in the socket slot
-// socket geometry, top view, switch centre = origin (Kailh CPG151101S11 / standard MX footprint)
-hs_pins = [[-3.81, 2.54], [2.54, 5.08]]; // switch pins = socket sleeves
-hs_pads = [[-7.085, 2.54], [5.842, 5.08]]; // solder tabs
-hs_pad = [2.6, 2.6];
-hs_slot_x = [-9.5, 7.35]; // socket incl. tabs (open on the left: the long tab sticks out there)
-hs_slot_back = 7.6; // the socket slides in from the front (-y) up to here
-
 /* [Stick (thumb)] */
 // stick centre relative to the front-right corner of the inner index key
 thumb_off = [6, -25, -8];
@@ -114,13 +94,19 @@ wall_t = 2.5;
 wall_xy = 4; // walls step out this far from the key well edge ...
 wall_z = -8; // ... and this far down, then go straight to the floor
 web_t = plate_t;
-post_s = 0.1;
+// neighbour corners of one column (across a row web) become one wall point;
+// across a column web only if closer than this (bigger steps would open a gap beside the key)
+merge_d = 2;
+round_step = 15; // outer corners of the walls: round, one step per this many degrees ...
+round_min = 20; // ... if they turn more than this (deg); smaller turns stay a sharp mitre
+short_len = 6; // wall pieces shorter than this (column steps) get no outer face of their own
 
 /* [Bottom plate + screw posts] */
 bottom_t = 2;
 boss_d = 6;
 boss_h = 5;
 boss_hole = 1.8; // 1.8 = M2 self-tapping, 3.2 = M2 heat-set insert
+fn_screw = 16; // segments of the screw posts + holes in the case and the bottom plate
 screw_d = 2.3;
 head_d = 4.0; // M2 countersunk
 // screw posts at these boundary entries (index into `boundary`)
@@ -149,7 +135,6 @@ bat_space = 70; // cell + compressed spring (18650: 65-67 + ~4)
 bat_fit = 0.6; // diametral play in the tube
 bat_x = 36.8; // cell axis x (world): under the inner index column, right of the controller
 bat_rail = [1.2, 8]; // side rails on the bottom plate that guide the cell (thickness, height)
-corner_top = 30; // height of the squared-off inner back corner
 bat_plate = 1; // + contact plate at the front
 bat_end_t = 2; // front and back stops
 
@@ -241,9 +226,8 @@ stick_rot = 0;
 SLP = Rz(stick_rot);
 
 // lowest points -> lift everything so switches and the stick wiring clear the floor
-HS = hotswap && MX;
-hs_h = hs_spacer + hs_slot + hs_floor; // holder below the switch housing
-key_low = [for (sx = [-1, 1]) for (sy = [-1, 1]) [sx * 7, sy * 7, -(sw_body + (HS ? hs_h : sw_pins) + 1.5)]];
+// switch pins + solder joints (wires are soldered straight to the pins)
+key_low = [for (sx = [-1, 1]) for (sy = [-1, 1]) [sx * 7, sy * 7, -(sw_body + sw_pins + 1.5)]];
 z_mtop = -(pad_t + mod_clear); // module body top
 z_ctop = z_mtop - mod_h; // carrier top (= the module's PCB plane)
 z_cbot = z_ctop - carrier_t;
@@ -288,34 +272,40 @@ module keyhole() {
     translate([-relief / 2, -relief / 2, -plate_t - 1]) cube([relief, relief, plate_t - clip_t + 1]);
   }
 }
-// corner posts of a key tile (key frame)
+// convex hull of a list of points
+module hullp(pts) hull() polyhedron(pts, [[for (i = [0:len(pts) - 1]) i]]);
+// a "post" = a thin square column (ps x ps) through the plate at p, in frame M. Neighbouring hulls
+// share the post volume, so they overlap: hulls that only touch at a face, edge or point leave slits.
+ps = 0.1;
+function post_pts(M, p) =
+  let (q = len(p) > 2 ? p : [p.x, p.y, 0]) [for (dx = [-1, 1]) for (dy = [-1, 1]) for (z = [0, -web_t]) ap(M, q + [dx * ps / 2, dy * ps / 2, z])];
+// corners of a key tile (key frame), post centres: the posts end flush with the tile edge
 function kc(corner) =
-  let (hx = mount_w / 2 - post_s / 2, hy = mount_h / 2 - post_s / 2) corner == "tl" ? [-hx, hy] : corner == "tr" ? [hx, hy] : corner == "bl" ? [-hx, -hy] : [hx, -hy];
-module post() { translate([-post_s / 2, -post_s / 2, -web_t]) cube([post_s, post_s, web_t]); }
-module kpost(c, r, corner) { multmatrix(key_M(c, r)) translate(kc(corner)) post(); }
-// corner posts of the stick pad (pad frame)
+  let (hx = mount_w / 2 - ps / 2, hy = mount_h / 2 - ps / 2) corner == "tl" ? [-hx, hy] : corner == "tr" ? [hx, hy] : corner == "bl" ? [-hx, -hy] : [hx, -hy];
+function kp(c, r, corner) = post_pts(key_M(c, r), kc(corner));
+// corners of the stick pad (pad frame), post centres
 function pc(corner) =
-  corner == "tl" ? [pad_x[0], pad_y[1]]
-  : corner == "tr" ? [pad_x[1], pad_y[1]]
-  : corner == "bl" ? [pad_x[0], pad_y[0]] : [pad_x[1], pad_y[0]];
-module ppost(corner) { multmatrix(PAD_M) translate(pc(corner)) post(); }
+  let (o = ps / 2) corner == "tl" ? [pad_x[0] + o, pad_y[1] - o]
+  : corner == "tr" ? [pad_x[1] - o, pad_y[1] - o]
+  : corner == "bl" ? [pad_x[0] + o, pad_y[0] + o] : [pad_x[1] - o, pad_y[0] + o];
+function pp(corner) = post_pts(PAD_M, pc(corner));
 
 module key_well() {
   for (c = [0:LC]) for (r = [0:LR]) multmatrix(key_M(c, r)) keyhole();
   // webs between neighbouring keys
-  for (c = [0:LC]) for (r = [0:LR - 1]) hull() { kpost(c, r, "tl"); kpost(c, r, "tr"); kpost(c, r + 1, "bl"); kpost(c, r + 1, "br"); }
-  for (c = [0:LC - 1]) for (r = [0:LR]) hull() { kpost(c, r, "tr"); kpost(c, r, "br"); kpost(c + 1, r, "tl"); kpost(c + 1, r, "bl"); }
-  for (c = [0:LC - 1]) for (r = [0:LR - 1]) hull() { kpost(c, r, "tr"); kpost(c + 1, r, "tl"); kpost(c, r + 1, "br"); kpost(c + 1, r + 1, "bl"); }
+  for (c = [0:LC]) for (r = [0:LR - 1]) hullp(concat(kp(c, r, "tl"), kp(c, r, "tr"), kp(c, r + 1, "bl"), kp(c, r + 1, "br")));
+  for (c = [0:LC - 1]) for (r = [0:LR]) hullp(concat(kp(c, r, "tr"), kp(c, r, "br"), kp(c + 1, r, "tl"), kp(c + 1, r, "bl")));
+  for (c = [0:LC - 1]) for (r = [0:LR - 1]) hullp(concat(kp(c, r, "tr"), kp(c + 1, r, "tl"), kp(c, r + 1, "br"), kp(c + 1, r + 1, "bl")));
 }
 
 // ============================================================ stick pad (in the case)
 module pad_rect(inset = 0) { translate([pad_x[0] + inset, pad_y[0] + inset]) square([pad_x[1] - pad_x[0] - 2 * inset, pad_y[1] - pad_y[0] - 2 * inset]); }
 function pad_screw_pos(corner) =
-  let (p = pc(corner)) [p.x + (p.x < 0 ? 1 : -1) * pad_screw_inset, p.y + (p.y < 0 ? 1 : -1) * pad_screw_inset];
+  let (p = [pad_x[corner == "tl" || corner == "bl" ? 0 : 1], pad_y[corner == "bl" || corner == "br" ? 0 : 1]]) [p.x + (p.x < 0 ? 1 : -1) * pad_screw_inset, p.y + (p.y < 0 ? 1 : -1) * pad_screw_inset];
 module pad_frame() {
   multmatrix(PAD_M) {
     translate([0, 0, -pad_frame_t]) linear_extrude(pad_frame_t) pad_rect();
-    for (c = pad_screws) let (p = pad_screw_pos(c)) translate([p.x, p.y, -pad_frame_t - 4]) cylinder(d=5.5, h=4 + eps);
+    for (c = pad_screws) let (p = pad_screw_pos(c)) translate([p.x, p.y, -pad_frame_t - 4]) cylinder(d=5.5, h=4 + eps, $fn=fn_screw);
   }
 }
 module pad_cuts() {
@@ -325,9 +315,9 @@ module pad_cuts() {
     translate([0, 0, z_low - 5]) linear_extrude(-(z_low - 5) + eps) difference() {
           // through, leaves a ledge + screw tabs
           pad_rect(rim + ledge);
-          for (c = pad_screws) translate(pad_screw_pos(c)) circle(d=5.5);
+          for (c = pad_screws) translate(pad_screw_pos(c)) circle(d=5.5, $fn=fn_screw);
         }
-    for (c = pad_screws) let (p = pad_screw_pos(c)) translate([p.x, p.y, -pad_frame_t - 5]) cylinder(d=1.8, h=pad_frame_t + 5);
+    for (c = pad_screws) let (p = pad_screw_pos(c)) translate([p.x, p.y, -pad_frame_t - 5]) cylinder(d=1.8, h=pad_frame_t + 5, $fn=fn_screw);
   }
 }
 
@@ -342,39 +332,35 @@ bat_in0 = bat_in1 - bat_space - bat_plate; // inner front end
 bat_front = bat_in0 - bat_end_t;
 echo(str("battery cradle: y ", bat_front, " .. ", bat_back, ", cell space ", bat_space, " mm"));
 
-corner_pt = [ap(key_M(LC, LR - 1), [kc("tr").x + wall_xy, kc("tr").y, wall_z]).x, back_out - wall_t, corner_top];
-
-// boundary entries: ["K", col, row, corner, dx, dy] or ["P", corner, dx, dy] (directions in the key/pad frame)
-// ["W", [x, y, z], [dx, dy]]: a straight vertical wall at a world point (inner top edge)
-function eM(e) = e[0] == "K" ? key_M(e[1], e[2]) : e[0] == "W" ? T([0, 0, 0]) : PAD_M;
-function eP(e) = e[0] == "K" ? kc(e[3]) : e[0] == "W" ? e[1] : pc(e[1]);
-function eP3(e) = e[0] == "W" ? e[1] : concat(eP(e), [0]);
-function eD(e) = e[0] == "K" ? [e[4], e[5]] : e[0] == "W" ? e[2] : [e[2], e[3]];
+// boundary entries: ["K", col, row, corner, dx, dy] or ["P", corner, dx, dy]: a corner of a key
+// tile / of the stick plate and the direction the wall faces there (in the key / pad frame).
+// For "K" the corner can also be a point [x, y] in the key frame (the square battery corner).
+function eM(e) = e[0] == "K" ? key_M(e[1], e[2]) : PAD_M;
+function eP(e) = e[0] == "K" ? (is_string(e[3]) ? kc(e[3]) : e[3]) : pc(e[1]);
+function eP3(e) = concat(eP(e), [0]);
+function eD(e) = e[0] == "K" ? [e[4], e[5]] : [e[2], e[3]];
+// wall profile in the key frame: bevel, inner foot, outer foot
 function wl(e, i) =
-  let (d = eD(e), wt = wall_t) e[0] == "W" ? (i == 1 ? [d.x * wt, d.y * wt, 0] : i == 2 ? [0, 0, -0.02] : [d.x * wt, d.y * wt, -0.02])
-  : i == 1 ? [d.x * wall_t, d.y * wall_t, -1]
+  let (d = eD(e))
+  i == 1 ? [d.x * wall_t, d.y * wall_t, -1]
   : i == 2 ? [d.x * wall_xy, d.y * wall_xy, wall_z]
   : [d.x * (wall_xy + wall_t), d.y * (wall_xy + wall_t), wall_z];
-module wall_seg(a, b) {
-  hull()for (e = [a, b])
-    multmatrix(eM(e)) translate(eP(e)) {
-        post();
-        for (i = [1:3]) translate(wl(e, i)) post();
-      }
-  hull()for (e = [a, b])
-    for (i = [2, 3]) {
-      multmatrix(eM(e)) translate(eP(e)) translate(wl(e, i)) post();
-      let (q = ap(eM(e), eP3(e) + wl(e, i))) translate([q.x, q.y, 0]) cube([post_s, post_s, eps]);
-    }
-}
+// square inner back corner (key frame of the back index key, in its plane): straight back wall,
+// straight index side wall. The roof over it is a flat extension of that key tile.
+bcorner =
+  let (
+    M = key_M(LC, LR), o = ap(M, [0, 0, 0]), ex = ap(M, [1, 0, 0]) - o, ey = ap(M, [0, 1, 0]) - o,
+    w = [ap(key_M(LC, LR - 1), kc("tr")).x, ap(M, kc("tr")).y] - [o.x, o.y],
+    det = ex.x * ey.y - ex.y * ey.x
+  ) [(w.x * ey.y - w.y * ey.x) / det, (ex.x * w.y - ex.y * w.x) / det];
 boundary = [
   // pinky side
   for (r = [0:LR]) each [["K", 0, r, "bl", -1, 0], ["K", 0, r, "tl", -1, 0]],
   // back
   for (c = [0:LC]) each [["K", c, LR, "tl", 0, 1], ["K", c, LR, "tr", 0, 1]],
-  // inner back corner, squared off so the cell fits (straight back wall, straight side wall)
-  ["W", corner_pt, [0, 1]],
-  ["W", corner_pt, [1, 0]],
+  // inner back corner, square so the cell fits under it
+  ["K", LC, LR, bcorner, 0, 1],
+  ["K", LC, LR, bcorner, 1, 0],
   // inner index side
   for (r = [LR:-1:1]) each [["K", LC, r, "br", 1, 0], ["K", LC, r - 1, "tr", 1, 0]],
   // stick plate
@@ -386,19 +372,126 @@ boundary = [
   // front (straight from the stick plate to the middle finger: no notch beside the stick)
   ["K", LC - 1, 0, "bl", 0, -1],
   for (c = [LC - 2:-1:0]) each [["K", c, 0, "br", 0, -1], ["K", c, 0, "bl", 0, -1]],
-  ["K", 0, 0, "bl", -1, 0],
+]; // closes back to the first entry
+
+// ---- walls = an offset of the top edge outline (world): every wall segment faces straight out
+// from its top edge, and two segments meet in a mitre. So no wall face twists between two keys
+// with different tilts. How far out (reach) and down (drop) each profile point goes comes from
+// the key's own frame (tilted keys reach further), so the walls clear the switches as before.
+// The stick plate is tilted a lot: its walls use the plain values.
+// record of one entry: [top edge, edge bottom vector, foot bottom vector, reaches [bevel, inner foot,
+// outer foot], drops [same]] (all 3-vectors, so records can be averaged)
+function rec(e) =
+  let (M = eM(e), p = eP3(e), t = ap(M, p), bot = ap(M, p - [0, 0, web_t]) - t)
+  e[0] == "P" ?
+    [t, bot, [0, 0, -web_t], [wall_t, wall_xy, wall_xy + wall_t], [-1, wall_z, wall_z]]
+  : let (o = [for (i = [1:3]) ap(M, p + wl(e, i)) - t]) [t, bot, bot, [for (q = o) norm([q.x, q.y])], [for (q = o) q.z]];
+function e_top(e) = ap(eM(e), eP3(e));
+function same_line(a, b) = a[0] == "K" && b[0] == "K" && is_string(a[3]) && is_string(b[3]) && a[4] == b[4] && a[5] == b[5];
+function can_merge(a, b) =
+  same_line(a, b) && (a[1] == b[1] ? a[2] != b[2] : norm(e_top(a) - e_top(b)) < merge_d);
+// a web pair inside one straight wall line: the wall goes on in the same direction on both sides.
+// At the end of a line (battery corner, stick plate, case corners) the key corner must stay exact,
+// or the wall no longer meets the top surface there (a slit opens).
+function merge_at(i) =
+  let (n = len(boundary), a = boundary[i], b = boundary[i + 1])
+  i + 1 < n && can_merge(a, b) && same_line(boundary[(i + n - 1) % n], a) && same_line(b, boundary[(i + 2) % n]);
+// fewer wall points: two corners across a web -> one (their mean)
+function recs(i = 0) =
+  i >= len(boundary) ? []
+  : merge_at(i) ? concat([(rec(boundary[i]) + rec(boundary[i + 1])) / 2], recs(i + 2))
+  : concat([rec(boundary[i])], recs(i + 1));
+RC = recs();
+// outline vertices: a case corner has two entries at one point (the wall direction turns there):
+// [record of the incoming wall, record of the outgoing wall]
+function same_pt(a, b) = norm(a[0] - b[0]) < 0.01;
+OV = let (n = len(RC)) [
+  for (i = [0:n - 1]) if (!same_pt(RC[i], RC[(i + n - 1) % n]))
+    [RC[i], same_pt(RC[i], RC[(i + 1) % n]) ? RC[(i + 1) % n] : RC[i]]
 ];
-module walls() { for (i = [0:len(boundary) - 1]) wall_seg(boundary[i], boundary[ (i + 1) % len(boundary)]); }
+NV = len(OV);
+function unit2(v) = [v.x, v.y] / norm([v.x, v.y]);
+// outward normal of the outline segment k -> k+1 (the outline runs clockwise seen from above)
+function seg_n(k) = let (t = OV[(k + 1) % NV][0][0] - OV[k][0][0]) unit2([-t.y, t.x]);
+// offset x with x . n1 = r1 and x . n2 = r2 (mitre); nearly straight: the mean
+function mitre(n1, r1, n2, r2) =
+  let (det = n1.x * n2.y - n1.y * n2.x)
+  abs(det) < 0.05 ? (n1 * r1 + n2 * r2) / 2 : [(r1 * n2.y - r2 * n1.y) / det, (n1.x * r2 - n2.x * r1) / det];
+// wall profile at vertex k: posts (8 points each) at [top edge, bevel, inner foot, outer foot],
+// then the centres of the two feet (flat list of world points)
+I_POSTS = 16; // first point of the inner foot post (after the edge + bevel posts)
+I_FOOT = 32; // inner foot centre, the outer one follows
+function wpost(q, b) = [for (dx = [-1, 1]) for (dy = [-1, 1]) for (z = [0, 1]) q + [dx * ps / 2, dy * ps / 2, 0] + z * b];
+// profile with the offsets x (2D) of [bevel, inner foot, outer foot] and their drops dz
+function wprof(t, bot, fbot, x, dz) =
+  let (c = [for (j = [0:2]) t + [x[j].x, x[j].y, dz[j]]]) concat(wpost(t, bot), [for (q = c) each wpost(q, fbot)], [c[1], c[2]]);
+function rot2(v, a) = [v.x * cos(a) - v.y * sin(a), v.x * sin(a) + v.y * cos(a)];
+// One reach per wall segment (the larger one of its ends): the sloped face does not twist across
+// the segment when its two ends come from keys with different tilts.
+function seg_r(k) = let (a = OV[k][1][3], b = OV[(k + 1) % NV][0][3]) [for (j = [0:2]) max(a[j], b[j])];
+function t2(k) = [OV[k][0][0].x, OV[k][0][0].y];
+function cross2(a, b) = a.x * b.y - a.y * b.x;
+// ---- outer face: a smooth outline over the top edge
+// Segments shorter than short_len (column steps, jogs) do not get an outer face of their own: the
+// faces of the long segments on both sides meet over them (a "joint"). The inner face keeps every
+// step, so the parts inside keep their space; the outer face only moves out.
+SL = [for (k = [0:NV - 1]) norm(t2((k + 1) % NV) - t2(k))];
+function is_long(k) = SL[k] >= short_len;
+function prev_long(k) = let (s = (k + NV - 1) % NV) is_long(s) ? s : prev_long(s); // long segment before vertex k
+function next_long(k) = is_long(k) ? k : next_long((k + 1) % NV); // long segment after vertex k
+// vertices of the joint of vertex k
+function joint(k) = let (a = (prev_long(k) + 1) % NV, n = (next_long(k) - a + NV) % NV) [for (i = [0:n]) (a + i) % NV];
+// plain mitre point (world 2D) of vertex v for reach j (0: bevel, 2: outer foot)
+function pm(v, j) = t2(v) + mitre(seg_n((v + NV - 1) % NV), seg_r((v + NV - 1) % NV)[j], seg_n(v), seg_r(v)[j]);
+// line of the long segment s: x . n = c. It moves out to cover the plain points of the joints at its ends.
+function seg_c(s, j) =
+  let (n = seg_n(s)) max(concat([t2(s) * n + seg_r(s)[j]], [for (v = concat(joint(s), joint((s + 1) % NV))) pm(v, j) * n]));
+function meet(n1, c1, n2, c2) = let (d = cross2(n1, n2)) [(c1 * n2.y - c2 * n1.y) / d, (n1.x * c2 - n2.x * c1) / d];
+// outer points of the joint at vertex k for reach j, as the list of directions of a fan
+function joint_pts(k, j, us, fan) =
+  let (
+    s1 = prev_long(k), s2 = next_long(k), n1 = seg_n(s1), n2 = seg_n(s2), c1 = seg_c(s1, j), c2 = seg_c(s2, j),
+    rho = min(seg_r(s1)[j], seg_r(s2)[j])
+  ) fan ? let (c = meet(n1, c1 - rho, n2, c2 - rho)) [for (u = us) c + u * rho]
+  : abs(cross2(n1, n2)) > 0.2 ? [meet(n1, c1, n2, c2)]
+  : let (jt = joint(k), m = [for (v = jt) 1 / len(jt)] * [for (v = jt) pm(v, j)]) [m + n1 * (c1 - m * n1) / 2 + n2 * (c2 - m * n2) / 2];
+// profiles at vertex k. A joint that turns out by more than round_min gets a round outer face (a fan,
+// round_step degrees per step) at its last vertex; the inner face stays a square mitre.
+function wprofs(k) =
+  let (
+    a0 = OV[k][0], np = seg_n((k + NV - 1) % NV), nn = seg_n(k),
+    xi = mitre(np, seg_r((k + NV - 1) % NV)[1], nn, seg_r(k)[1]), dz = (OV[k][0][4] + OV[k][1][4]) / 2,
+    n1 = seg_n(prev_long(k)), n2 = seg_n(next_long(k)), ang = acos(max(-1, min(1, n1 * n2))),
+    fan = cross2(n1, n2) < 0 && ang > round_min, last = k == joint(k)[len(joint(k)) - 1],
+    m = fan ? ceil(ang / round_step) : 0,
+    us = !fan ? [n1] : last ? [for (i = [0:m]) rot2(n1, -ang * i / m)] : [n1],
+    p0 = joint_pts(k, 0, us, fan), p2 = joint_pts(k, 2, us, fan)
+  ) [for (i = [0:len(us) - 1]) wprof(a0[0], a0[1], a0[2], [p0[i] - t2(k), xi, p2[i] - t2(k)], dz)];
+WP = [for (k = [0:NV - 1]) each wprofs(k)];
+NP = len(WP);
+echo(str("wall points: ", NV, ", profiles: ", NP, " (boundary entries: ", len(boundary), ")"));
+function feet(w) = [w[I_FOOT], w[I_FOOT + 1]];
+module wall_seg(a, b) {
+  hullp([for (i = [0:I_FOOT - 1]) each [a[i], b[i]]]);
+  // straight down from the feet (their posts) to the floor
+  hullp([
+    for (w = [a, b]) each concat(
+      [for (i = [I_POSTS:I_FOOT - 1]) w[i]],
+      [for (q = feet(w)) for (dx = [-1, 1]) for (dy = [-1, 1]) [q.x + dx * ps / 2, q.y + dy * ps / 2, -1]]
+    ),
+  ]);
+}
+module walls() { for (i = [0:NP - 1]) wall_seg(WP[i], WP[(i + 1) % NP]); }
 
 // top surface between the key well and the stick plate
 module thumb_connectors() {
   // thin triangles, so nothing reaches under the keys
-  hull() { kpost(LC, 0, "bl"); kpost(LC, 0, "br"); ppost("tl"); }
-  hull() { kpost(LC, 0, "br"); ppost("tl"); ppost("tr"); }
-  hull() { kpost(LC, 0, "br"); kpost(LC, 0, "tr"); ppost("tr"); }
-  hull() { kpost(LC - 1, 0, "br"); kpost(LC, 0, "bl"); ppost("tl"); }
-  hull() { kpost(LC - 1, 0, "bl"); kpost(LC - 1, 0, "br"); ppost("tl"); }
-  hull() { kpost(LC - 1, 0, "bl"); ppost("tl"); ppost("bl"); } // closes the corner in front of the middle finger
+  hullp(concat(kp(LC, 0, "bl"), kp(LC, 0, "br"), pp("tl")));
+  hullp(concat(kp(LC, 0, "br"), pp("tl"), pp("tr")));
+  hullp(concat(kp(LC, 0, "br"), kp(LC, 0, "tr"), pp("tr")));
+  hullp(concat(kp(LC - 1, 0, "br"), kp(LC, 0, "bl"), pp("tl")));
+  hullp(concat(kp(LC - 1, 0, "bl"), kp(LC - 1, 0, "br"), pp("tl")));
+  hullp(concat(kp(LC - 1, 0, "bl"), pp("tl"), pp("bl"))); // closes the corner in front of the middle finger
 }
 
 module key_cuts() {
@@ -428,25 +521,41 @@ module socket_supports() {
   // stick opening: on the ledge level, under the stick plate pocket
   multmatrix(PAD_M) translate([0, 0, -pad_t - ss_t]) linear_extrude(ss_t) difference() {
           ss_sheet2d([(pad_x[0] + pad_x[1]) / 2, (pad_y[0] + pad_y[1]) / 2]) pad_rect(rim + ledge);
-          for (c = pad_screws) translate(pad_screw_pos(c)) circle(d=5.5 + 2 * ss_gap);
+          for (c = pad_screws) translate(pad_screw_pos(c)) circle(d=5.5 + 2 * ss_gap, $fn=fn_screw);
         }
 }
 
-// ---- floor outline: outer / inner wall points at the floor
-function wall_floor(e, i) = let (q = ap(eM(e), eP3(e) + wl(e, i))) [q.x, q.y];
-module floor_outer2d() { polygon([for (e = boundary) wall_floor(e, 3)]); }
-module floor_inner2d() { polygon([for (e = boundary) wall_floor(e, 2)]); }
+// ---- floor outline: outer / inner wall feet
+module floor_outer2d() { polygon([for (w = WP) [w[I_FOOT + 1].x, w[I_FOOT + 1].y]]); }
+module floor_inner2d() { polygon([for (i = [0:NP - 1]) if (norm(WP[i][I_FOOT] - WP[(i + NP - 1) % NP][I_FOOT]) > 0.01) [WP[i][I_FOOT].x, WP[i][I_FOOT].y]]); }
 
 // ---- screw posts in the wall corners
+// near the boundary entry, against the inner face of the wall (they reach 1 mm into it)
+function boss_near(i) =
+  let (e = boundary[i], d = eD(e), o = wall_xy - boss_d / 2 + 1)
+  let (
+    q = e[0] == "P" ?
+      let (t = ap(PAD_M, eP3(e)), w = ap(PAD_M, eP3(e) + [d.x, d.y, 0]) - t) t + [w.x, w.y, 0] / norm([w.x, w.y]) * o
+    : ap(eM(e), concat(eP(e), [0]) + [d.x * o, d.y * o, wall_z])
+  ) [q.x, q.y];
+// closest point to p on the inner wall face (segment k of the inner feet), as [distance, point, normal]
+function on_seg(p, k) =
+  let (
+    a = WP[k][I_FOOT], b = WP[(k + 1) % NP][I_FOOT], a2 = [a.x, a.y], ab = [b.x, b.y] - a2,
+    t = max(0, min(1, (p - a2) * ab / (ab * ab))), c = a2 + ab * t
+  ) [norm(p - c), c, unit2([-ab.y, ab.x])];
 function boss_pos(i) =
-  let (e = boundary[i], d = eD(e), q = ap(eM(e), concat(eP(e), [0]) + [d.x * (wall_xy - boss_d / 2 + 1), d.y * (wall_xy - boss_d / 2 + 1), wall_z])) [q.x, q.y];
+  let (
+    p = boss_near(i), cs = [for (k = [0:NP - 1]) if (norm(WP[(k + 1) % NP][I_FOOT] - WP[k][I_FOOT]) > 0.01) on_seg(p, k)],
+    m = min([for (c = cs) c[0]]), c = [for (c = cs) if (c[0] == m) c][0]
+  ) c[1] - c[2] * (boss_d / 2 - 1);
 // extra posts in the battery bay: behind the tube end block, and in the front corner
 all_boss = [for (i = boss_at) boss_pos(i)];
 module bosses() {
-  for (p = all_boss) translate(p) cylinder(d=boss_d, h=boss_h);
+  for (p = all_boss) translate(p) cylinder(d=boss_d, h=boss_h, $fn=fn_screw);
 }
 module boss_holes() {
-  for (p = all_boss) translate(concat(p, [-1])) cylinder(d=boss_hole, h=boss_h);
+  for (p = all_boss) translate(concat(p, [-1])) cylinder(d=boss_hole, h=boss_h, $fn=fn_screw);
 }
 
 // ---- controller: on the bottom plate against the back wall, USB-C out the back
@@ -473,10 +582,8 @@ module usb_cut() {
 }
 
 // ---- battery bay
-// top surface over the squared-off corner
-module corner_roof() {
-  hull() { kpost(LC, LR, "tr"); kpost(LC, LR, "br"); translate(corner_pt) post(); }
-}
+// top surface over the square corner
+module corner_roof() { hullp(concat(kp(LC, LR, "tr"), kp(LC, LR, "br"), post_pts(key_M(LC, LR), bcorner))); }
 // rails + front and back stops on the bottom plate
 module bat_cradle() {
   r = bore_d / 2;
@@ -508,8 +615,8 @@ module bottom_plate() {
     }
     for (p = all_boss)
       translate(concat(p, [-bottom_t - 1])) {
-        cylinder(d=screw_d, h=bottom_t + 2);
-        cylinder(d1=head_d + 2, d2=screw_d - 0.2, h=(head_d + 2 - screw_d) / 2 + 0.1); // countersink from below
+        cylinder(d=screw_d, h=bottom_t + 2, $fn=fn_screw);
+        cylinder(d1=head_d + 2, d2=screw_d - 0.2, h=(head_d + 2 - screw_d) / 2 + 0.1, $fn=fn_screw); // countersink from below
       }
   }
 }
@@ -603,8 +710,8 @@ module case_body() {
       pad_frame();
       thumb_connectors();
       walls();
-      intersection() { linear_extrude(L) offset(delta=-0.5) floor_outer2d(); bosses(); } // grow into the wall, never through it
       corner_roof();
+      intersection() { linear_extrude(L) offset(delta=-0.5) floor_outer2d(); bosses(); } // grow into the wall, never through it
     }
     boss_holes();
     usb_cut();
@@ -615,29 +722,6 @@ module case_body() {
 }
 
 // ============================================================ dummies
-// ---- hot-swap socket holder (key frame: z = 0 = plate top, switch housing ends at -sw_body)
-module socket_holder() {
-  z0 = -sw_body - hs_h; // holder bottom
-  difference() {
-    union() {
-      translate([-hs_size / 2, -hs_size / 2, z0]) cube([hs_size, hs_size, hs_h]);
-      // glue walls left + right, up to the plate underside (clips sit front/back, they stay free)
-      for (s = [-1, 1]) translate([s > 0 ? hs_size / 2 - hs_wall : -hs_size / 2, -hs_size / 2 + 1, -sw_body - eps]) cube([hs_wall, hs_size - 2, sw_body - plate_t + eps - 0.05]);
-    }
-    // switch: centre post, PCB pegs, pins
-    translate([0, 0, z0 - 1]) cylinder(d=4.3, h=hs_h + 2);
-    for (s = [-1, 1]) translate([s * 5.08, 0, z0 + hs_floor]) cylinder(d=1.9, h=hs_h);
-    for (p = hs_pins) translate([p.x, p.y, z0 + hs_floor]) cylinder(d=2.3, h=hs_h);
-    // socket slot, open to the front
-    translate([hs_slot_x[0] - hs_fit, -hs_size, z0 + hs_floor]) cube([hs_slot_x[1] - hs_slot_x[0] + 2 * hs_fit, hs_slot_back + hs_size + hs_fit, hs_slot]);
-    // windows under the solder tabs (wires go out below)
-    for (p = hs_pads) translate([p.x - hs_pad[0] / 2, p.y - hs_pad[1] / 2, z0 - 1]) cube([hs_pad[0], hs_pad[1], hs_floor + 2]);
-    // inside the switch footprint the clips + housing need room
-    translate([-7.2, -7.2, -sw_body]) cube([14.4, 14.4, sw_body]);
-  }
-}
-module holders() { if (HS) for (c = [0:LC]) for (r = [0:LR]) multmatrix(key_M(c, r)) socket_holder(); }
-
 module dummies() {
   for (c = [0:LC])
     for (r = [0:LR])
@@ -645,7 +729,6 @@ module dummies() {
         color("#555") translate([0, 0, -sw_body]) linear_extrude(sw_body) square(switch_hole - 0.1, center=true);
         color("#555") linear_extrude(sw_top[1]) square(sw_top[0], center=true);
         color("#444") translate([0, 0, -sw_body - sw_pins]) cylinder(d=1, h=sw_pins);
-        if (HS) color("#b33") socket_holder();
         // one keycap: tapered from the skirt (just above the switch housing) to the top
         let (z0 = MX ? sw_top[1] - 0.6 : 3.5)
         color("#e8e6e1") translate([0, 0, z0]) linear_extrude(cap_h - z0, scale=MX ? 0.75 : 0.9) offset(r=1.5) offset(delta=-1.5) square(cap_size, center=true);
@@ -696,9 +779,6 @@ translate(spin_c) rotate([0, 0, spin_z]) translate(-spin_c) if (part == "assembl
       translate([0, 0, -z_cbot]) multmatrix(PADinv) stick_carrier();
     else if (part == "bottom")
       translate([0, 0, bottom_t]) bottom_plate();
-    else if (part == "socket_holder")
-      translate([0, 0, sw_body + hs_h]) socket_holder();
-    // floor on the bed; print 24 (+ spares)
     else if (part == "top_view") {
       color("#ccc") floor_outer2d();
       color("#999") floor_inner2d();
