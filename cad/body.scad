@@ -98,11 +98,14 @@ web_t = plate_t;
 shell_r = 2.5; // radius of the round top edge of the case; the walls are 2 x shell_r thick
 shell_fn = 32; // segments of that round edge (around the corners)
 bot_ch = 0.8; // chamfer on the bottom edge of the walls
-rim_drop = 0.4; // rim top below the key edge next to it
-rim_win = 6;
-pad_win = 5; // ... and this length along the stick plate
-lip_max = 3; // where the rim ramps over a step between two columns, it may rise this much over the lower key edge
-fillet_in = 12; // inner corners of the outline (seen from above): fillet radius of the rim path
+rim_rise = 0; // rim crest above the height of the nearest plate edge
+rim_sigma = 16; // the rim height is smoothed over this length along the rim (mm)
+deck_t = 4; // top skin between the key well and the rim (vertical thickness)
+deck_step = 0.4; // the top skin meets the key tiles and the stick plate this far under their top
+deck_res = 1; // grid of the top skin (mm)
+crest_in = 0.5; // the top skin runs into the round rim this far inside the crest
+cap_box = [20, 20, 1.5]; // free space over each key: keycap 18 + 1 mm gap all around, from 1.5 above the plate (cap fully pressed - 1 mm)
+fillet_in = 40; // inner corners of the outline (seen from above): fillet radius of the rim path
 ray_n = 360; // rim path points (one per degree around the centre)
 wall_clear = 0.5; // inner wall face: this much more room than the parts inside need
 
@@ -427,11 +430,22 @@ function ladder(L, R, i = 0, j = 0) =
   i >= len(L) - 1 && j >= len(R) - 1 ? []
   : (j >= len(R) - 1 || (i < len(L) - 1 && L[i + 1][0].y <= R[j + 1][0].y)) ? concat([[L[i], L[i + 1], R[j]]], ladder(L, R, i + 1, j))
   : concat([[L[i], R[j], R[j + 1]]], ladder(L, R, i, j + 1));
+// depth of a web edge under its key top; h = how much higher the key on the other side is.
+// Lower side: up to plate_t - 0.5 under, so the web stays out of the keycap space of the lower key.
+// Upper side of a tall step: a bit under too (the steep web leans toward the lower keycap).
+function web_dn(h, g) = h <= 1 ? (h < -4 ? min(plate_t - 0.5, (-h - 4) / 2) : 0) : min(plate_t - 0.5, h - 1);
 module col_web(c) {
   y0 = max(cy([c, 0, "br"]), cy([c + 1, 0, "bl"]));
   y1 = min(cy([c, LR, "tr"]), cy([c + 1, LR, "tl"]));
   // (the posts sit web_in inside the key tiles: the strip overlaps the tiles)
-  function side(cc, s) = concat([vE(cc, s, y0, web_in, 0)], [for (q = col_edge(cc, s)) if (cy(q) > y0 + 0.01 && cy(q) < y1 - 0.01) vQ(q, [s, 0], web_in, 0)], [vE(cc, s, y1, web_in, 0)]);
+  // on the lower side of a step the web goes a bit under the key top, so it stays out of the
+  // keycap space (cap_box) of the lower key
+  function dn(cc, s, yw) = let (p = vE(cc, s, yw, 0, 0)[0], o = vE(cc + s, -s, yw, 0, 0)[0]) web_dn(o.z - p.z, abs(o.x - p.x));
+  function side(cc, s) = concat(
+    [vE(cc, s, y0, web_in, dn(cc, s, y0))],
+    [for (q = col_edge(cc, s)) if (cy(q) > y0 + 0.01 && cy(q) < y1 - 0.01) vQ(q, [s, 0], web_in, dn(cc, s, cy(q)))],
+    [vE(cc, s, y1, web_in, dn(cc, s, y1))]
+  );
   for (t = ladder(side(c, 1), side(c + 1, -1))) hullp(concat(t[0][1], t[1][1], t[2][1]));
 }
 // where two columns end at different heights, the rim goes along the side of the longer one
@@ -459,6 +473,18 @@ V_raw = concat(
   [vK(LC - 1, 0, "bl", [0, -1])],
   [for (c = [LC - 2:-1:0]) each concat(front_step(c), [vK(c, 0, "br", [0, -1]), vK(c, 0, "bl", [0, -1])])]
 );
+// outline of the key tiles + webs alone (no stick plate, no square battery corner) and of the stick plate
+WK_raw = concat(
+  [for (r = [0:LR]) each [vK(0, r, "bl", [-1, 0]), vK(0, r, "tl", [-1, 0])]],
+  [for (c = [0:LC]) each concat([vK(c, LR, "tl", [0, 1]), vK(c, LR, "tr", [0, 1])], c < LC ? back_step(c) : [])],
+  [for (r = [LR:-1:1]) each [vK(LC, r, "br", [1, 0]), vK(LC, r - 1, "tr", [1, 0])]],
+  [vK(LC, 0, "br", [0, -1]), vK(LC, 0, "bl", [0, -1]), vK(LC - 1, 0, "br", [0, -1]), vK(LC - 1, 0, "bl", [0, -1])],
+  [for (c = [LC - 2:-1:0]) each concat(front_step(c), [vK(c, 0, "br", [0, -1]), vK(c, 0, "bl", [0, -1])])]
+);
+WK = let (n = len(WK_raw)) [for (i = [0:n - 1]) if (norm(WK_raw[i][0] - WK_raw[(i + 1) % n][0]) > 0.01) WK_raw[i][0]];
+PD = [for (k = ["tr", "br", "bl", "tl"]) ap(PAD_M, concat(pc(k), [0]))];
+WK2 = [for (p = WK) [p.x, p.y]];
+PD2 = [for (p = PD) [p.x, p.y]];
 // one record per point (a corner can come twice: end of one side, start of the next)
 V = let (n = len(V_raw)) [
   for (i = [0:n - 1]) if (norm(V_raw[i][0] - V_raw[(i + 1) % n][0]) > 0.01)
@@ -483,7 +509,7 @@ function rfar(u, g) = max([for (k = [0:NV - 1]) if (norm(V2[(k + 1) % NV] - V2[k
 RA = [for (i = [0:ray_n - 1]) rfar(ufn(i), 0)];
 RB = [for (i = [0:ray_n - 1]) rfar(ufn(i), fillet_in)];
 PB = [for (i = [0:ray_n - 1]) CEN + ufn(i) * RB[i]];
-function dmin(p, i) = min([for (m = [i - 30:i + 30]) norm(p - PB[(m + ray_n) % ray_n])]);
+function dmin(p, i) = min([for (m = [i - 60:i + 60]) norm(p - PB[(m + ray_n) % ray_n])]);
 function erode(i, t, n = 12) = n == 0 ? t : let (dt = fillet_in - dmin(CEN + ufn(i) * t, i)) dt < 0.01 ? t : erode(i, t - dt, n - 1);
 CP2 = [for (i = [0:ray_n - 1]) CEN + ufn(i) * max(RA[i], erode(i, RB[i] - fillet_in))];
 NC = ray_n;
@@ -497,25 +523,12 @@ CN = [for (p = CP2) near_poly(p)];
 CS = [for (j = 0, s = 0; j < NC; s = s + norm(CP2[(j + 1) % NC] - CP2[j]), j = j + 1) s];
 LT = CS[NC - 1] + norm(CP2[0] - CP2[NC - 1]);
 function cdist(a, b) = let (d = abs(CS[a] - CS[b])) min(d, LT - d);
-// rim height: key edge height - rim_drop, then the mean nearby: smooth, and it ramps over the
-// steps between columns (at most lip_max over the lower key edge)
-ZR = [for (c = CN) let (z0 = V[c[1]][0].z, z1 = V[(c[1] + 1) % NV][0].z) z0 + (z1 - z0) * c[2] - rim_drop];
-// smoothing window: rim_win, but short along the stick plate (its tilted edge is followed closely)
-PADJ = [for (j = [0:NC - 1]) if (V[CN[j][1]][3] == 1 || V[(CN[j][1] + 1) % NV][3] == 1) j];
-WIN = [for (j = [0:NC - 1]) let (d = min(concat([1e9], [for (i = PADJ) cdist(i, j)]))) pad_win + (rim_win - pad_win) * min(1, d / 15)];
-function inwin(i, j) = cdist(i, j) <= min(WIN[i], WIN[j]);
-ZE = ZR;
+// ---- rim height: the height of the nearest plate edge, smoothed along the rim, + rim_rise
+function vsum(v) = v * [for (x = v) 1];
+ZL = [for (p = CP2) let (g = [near_z(p, nonzero(loop_segs(WK))), near_z(p, nonzero(loop_segs(PD)))], w = [for (x = g) 1 / (x[1] * x[1] + 1e-6)]) w * [for (x = g) x[0]] / vsum(w)];
 CW = [for (j = [0:NC - 1]) (norm(CP2[(j + 1) % NC] - CP2[j]) + norm(CP2[j] - CP2[(j + NC - 1) % NC])) / 2 + 0.01];
-ZS = [for (j = [0:NC - 1]) let (ix = [for (i = [0:NC - 1]) if (inwin(i, j)) i]) min(ZR[j] + lip_max, [for (i = ix) CW[i]] * [for (i = ix) ZE[i]] / ([for (i = ix) CW[i]] * [for (i = ix) 1]))];
-echo(str("rim path: ", NV, " edge points, ", NC, " path points, ", round(LT), " mm"));
-// posts of the top edge that the rim piece j -> j+1 hangs from: its two nearest edge points
-// and the edge corners between them
-function cpost(c) = V[c[1]][1] * (1 - c[2]) + V[(c[1] + 1) % NV][1] * c[2];
-function piece_posts(j) =
-  let (
-    a = CN[j], b = CN[(j + 1) % NC], sa = a[1] + a[2], df = ((b[1] + b[2] - sa) % NV + NV) % NV,
-    nv = df > NV / 2 ? 0 : floor(sa + df) - a[1]
-  ) concat([cpost(a)], [for (i = [1:1:nv]) V[(a[1] + i) % NV][1]], [cpost(b)]);
+ZS = [for (j = [0:NC - 1]) let (w = [for (i = [0:NC - 1]) let (d = cdist(i, j)) d > 3 * rim_sigma ? 0 : CW[i] * exp(-d * d / (2 * rim_sigma ^ 2))]) w * ZL / vsum(w) + rim_rise];
+echo(str("rim path: ", NV, " edge points, ", NC, " path points, ", round(LT), " mm, rim z ", min(ZS), " .. ", max(ZS)));
 // wall cross-section (x = out from the rim path, z = up): flat floor, small chamfer outside,
 // vertical faces, round top (radius shell_r, centre at zc)
 function prof(zc) = concat([[-shell_r, 0], [shell_r - bot_ch, 0], [shell_r, bot_ch]], [for (a = [0:15:180]) [shell_r * cos(a), zc + shell_r * sin(a)]]);
@@ -524,11 +537,90 @@ function cnorm(j) = let (a = CP2[(j + NC - 1) % NC], b = CP2[j], c = CP2[(j + 1)
 // rim path point j, profile point m (world)
 function ring(j) = let (n = cnorm(j), c = CP2[j]) [for (q = prof(ZS[j] - shell_r)) [c.x + n.x * q.x, c.y + n.y * q.x, q.y]];
 RINGS = [for (j = [0:NC - 1]) ring(j)];
-// the inner end of a band sheet goes a bit into the key edge, so the two overlap (a sheet that
-// only touches the key tile at a point makes a non-manifold vertex)
-function tuck(post, crest) = let (c = post[0], d = unit2([c.x - crest.x, c.y - crest.y])) [for (p = post) p + [d.x * TK[0], d.y * TK[0], TK[1]]];
-TK = [0, 0];
-function crest(j) = let (q = RINGS[j][9]) [q, q - [0, 0, web_t]];
+CRL = [for (j = [0:2:NC - 1]) let (q = CP2[j] - cnorm(j) * crest_in) [q.x, q.y, ZS[j] - shell_r + sqrt(shell_r ^ 2 - crest_in ^ 2)]];
+CSEG = nonzero(loop_segs(CRL));
+// blend of the key well, stick plate and rim heights, weights 1 / distance^2: flat where it meets
+// each of them, an even slope between
+function deck_z(p) = let (g = [near_z(p, KSEG), near_z(p, PSEG), near_z(p, CSEG)], w = [for (x = g) 1 / (x[1] * x[1] + 1e-6)]) w * [for (x = g) x[0]] / vsum(w);
+
+// ---- top skin (deck) between the key well and the rim. At each point: the height of the nearest
+// plate edge (key tiles, stick plate) and of the nearest rim point, blended by the distances to
+// them: a straight, direct slope from the plate edge to the rim, never below both (no groove).
+// "Nearest" is soft (a weighted mean of nearby segments), so the surface has no creases.
+// It never enters the space a keycap needs (cap_box).
+function loop_segs(P, dz = 0) = [for (k = [0:len(P) - 1]) [P[k] + [0, 0, dz], P[(k + 1) % len(P)] + [0, 0, dz]]];
+function nonzero(S) = [for (sg = S) if (norm([sg[1].x - sg[0].x, sg[1].y - sg[0].y]) > 1e-4) sg];
+KSEG = nonzero(loop_segs(WK, -deck_step));
+PSEG = nonzero(loop_segs(PD, -deck_step));
+// [weight, weight * mean height, distance] of segment sg seen from p (weight: integral of
+// (h^2 + t^2)^-1.5 along it)
+function segw(p, sg) =
+  let (
+    a = sg[0], b = sg[1], dx = b.x - a.x, dy = b.y - a.y, L = sqrt(dx * dx + dy * dy), ux = dx / L, uy = dy / L,
+    px = a.x - p.x, py = a.y - p.y, t0 = px * ux + py * uy, t1 = t0 + L, hh = max(1e-6, (ux * py - uy * px) ^ 2),
+    r0 = sqrt(hh + t0 * t0), r1 = sqrt(hh + t1 * t1), W = (t1 / r1 - t0 / r0) / hh, T = 1 / r0 - 1 / r1
+  ) [W, a.z * W + (b.z - a.z) / L * (T - t0 * W), t0 > 0 ? r0 : t1 < 0 ? r1 : sqrt(hh)];
+// [soft-nearest height, distance]
+function near_z(p, S) = let (w = [for (sg = S) segw(p, sg)]) [vsum([for (x = w) x[1]]) / vsum([for (x = w) x[0]]), min([for (x = w) x[2]])];
+// keycap space of each key: a box along the key normal, |x|, |y| <= cap_box / 2, cap_box.z <= z <= 16
+// (key frame). For a vertical line at p: the height where it enters a box; the skin stays 0.3 under it.
+CAPI = [for (c = [0:LC]) for (r = [0:LR]) let (M = key_M(c, r), R = [for (a = [0:2]) [for (b = [0:2]) M[b][a]]], t = [M[0][3], M[1][3], M[2][3]]) [R, -(R * t)]];
+function lin_iv(a, b, lo, hi) = abs(b) < 1e-9 ? (a >= lo && a <= hi ? [-1e9, 1e9] : [1, -1]) : let (z1 = (lo - a) / b, z2 = (hi - a) / b) [min(z1, z2), max(z1, z2)];
+function cap_enter(p, K) =
+  let (
+    q0 = K[0] * [p.x, p.y, 0] + K[1], qa = [K[0][0][2], K[0][1][2], K[0][2][2]],
+    i1 = lin_iv(q0.x, qa.x, -cap_box[0] / 2, cap_box[0] / 2), i2 = lin_iv(q0.y, qa.y, -cap_box[1] / 2, cap_box[1] / 2), i3 = lin_iv(q0.z, qa.z, cap_box[2], 16),
+    lo = max(i1[0], i2[0], i3[0]), hi = min(i1[1], i2[1], i3[1])
+  ) lo < hi ? lo : 1e9;
+function cap_limit(p) = min([for (K = CAPI) cap_enter(p, K)]) - 0.3;
+// the grid: heights only where the skin is (between the well and the rim, + a margin)
+function seg_d(p, a, b) = let (ab = b - a, t = max(0, min(1, (p - a) * ab / (ab * ab)))) norm(p - a - ab * t);
+function in_poly(p, P) = let (n = len(P)) len([for (i = [0:n - 1]) let (a = P[i], b = P[(i + 1) % n]) if ((a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)) 1]) % 2 == 1;
+RP = [for (q = CP2) norm(q - CEN)];
+function in_rim(p, g) = let (a = atan2(p.y - CEN.y, p.x - CEN.x), i = ((round(-a * ray_n / 360) % ray_n) + ray_n) % ray_n) norm(p - CEN) < RP[i] + g;
+function poly_d(p, P) = min([for (k = [0:len(P) - 1]) seg_d(p, P[k], P[(k + 1) % len(P)])]);
+function deep_in_well(p) = (in_poly(p, WK2) && poly_d(p, WK2) > 2.5) || (in_poly(p, PD2) && poly_d(p, PD2) > 2.5);
+DX0 = min([for (q = CP2) q.x]) - 4;
+DY0 = min([for (q = CP2) q.y]) - 4;
+DNX = ceil((max([for (q = CP2) q.x]) + 4 - DX0) / deck_res) + 1;
+DNY = ceil((max([for (q = CP2) q.y]) + 4 - DY0) / deck_res) + 1;
+DZ0 = (min(ZS) + max(ZS)) / 2;
+DGRID = [for (i = [0:DNX - 1]) [for (j = [0:DNY - 1]) let (p = [DX0 + i * deck_res, DY0 + j * deck_res]) in_rim(p, 3) && !deep_in_well(p) ? min(deck_z(p), cap_limit(p)) : DZ0]];
+// a height field slab: top = Z, bottom = Z - t. Each cell is split along the diagonal that runs
+// closer to the contour lines (from the mean slope of the cell: no zigzag between cells)
+function flat_diag(Z, i, j) = let (gx = Z[i + 1][j] + Z[i + 1][j + 1] - Z[i][j] - Z[i][j + 1], gy = Z[i][j + 1] + Z[i + 1][j + 1] - Z[i][j] - Z[i + 1][j]) gx * gy <= 0;
+module hfield(x0, y0, d, Z, t) {
+  nx = len(Z);
+  ny = len(Z[0]);
+  N = nx * ny;
+  function id(i, j) = i * ny + j;
+  polyhedron(
+    concat([for (i = [0:nx - 1]) for (j = [0:ny - 1]) [x0 + i * d, y0 + j * d, Z[i][j]]], [for (i = [0:nx - 1]) for (j = [0:ny - 1]) [x0 + i * d, y0 + j * d, Z[i][j] - t]]),
+    concat(
+      [for (i = [0:nx - 2]) for (j = [0:ny - 2]) each flat_diag(Z, i, j) ?
+        [[id(i, j), id(i, j + 1), id(i + 1, j + 1)], [id(i, j), id(i + 1, j + 1), id(i + 1, j)]]
+      : [[id(i, j), id(i, j + 1), id(i + 1, j)], [id(i, j + 1), id(i + 1, j + 1), id(i + 1, j)]]],
+      [for (i = [0:nx - 2]) for (j = [0:ny - 2]) each flat_diag(Z, i, j) ?
+        [[N + id(i, j), N + id(i + 1, j + 1), N + id(i, j + 1)], [N + id(i, j), N + id(i + 1, j), N + id(i + 1, j + 1)]]
+      : [[N + id(i, j), N + id(i + 1, j), N + id(i, j + 1)], [N + id(i, j + 1), N + id(i + 1, j), N + id(i + 1, j + 1)]]],
+      [for (j = [0:ny - 2]) [id(0, j), N + id(0, j), N + id(0, j + 1), id(0, j + 1)]],
+      [for (j = [0:ny - 2]) [id(nx - 1, j), id(nx - 1, j + 1), N + id(nx - 1, j + 1), N + id(nx - 1, j)]],
+      [for (i = [0:nx - 2]) [id(i, 0), id(i + 1, 0), N + id(i + 1, 0), N + id(i, 0)]],
+      [for (i = [0:nx - 2]) [id(i, ny - 1), N + id(i, ny - 1), N + id(i + 1, ny - 1), id(i + 1, ny - 1)]]
+    ),
+    convexity=10
+  );
+}
+module deck() {
+  intersection() {
+    hfield(DX0, DY0, deck_res, DGRID, deck_t);
+    translate([0, 0, -1]) linear_extrude(L) difference() {
+          offset(delta=-crest_in + 0.3) polygon(CP2);
+          offset(delta=-web_in) polygon(WK2);
+          offset(delta=-web_in) polygon(PD2);
+        }
+  }
+}
 module shell() {
   // the wall: one swept solid
   polyhedron(
@@ -536,24 +628,7 @@ module shell() {
     [for (j = [0:NC - 1]) for (m = [0:NPF - 1]) let (j1 = (j + 1) % NC, m1 = (m + 1) % NPF) [j1 * NPF + m, j1 * NPF + m1, j * NPF + m1, j * NPF + m]],
     convexity=10
   );
-  // the rim band: a sheet (web_t thick) from the key edge to the crest of the round top
-  // (one sheet per pair of neighbouring edge points: a high and a low corner in one hull would
-  // make a thick wedge under the key edge)
-  // Triangles, not quads: a twisted quad as one hull makes a ridge, the rim gets a sawtooth.
-  for (j = [0:NC - 1]) let (ca = crest(j), cb = crest((j + 1) % NC), pc = piece_posts(j), n = len(pc)) {
-      for (i = [0:n - 2]) hullp(concat(tuck(pc[i], ca[0]), tuck(pc[i + 1], ca[0]), ca));
-      hullp(concat(tuck(pc[n - 1], ca[0]), ca, cb));
-    }
-}
-
-// top surface between the key well and the stick plate
-module thumb_connectors() {
-  // thin triangles, so nothing reaches under the keys
-  hullp(concat(kp(LC, 0, "bl"), kp(LC, 0, "br"), pp("tl")));
-  hullp(concat(kp(LC, 0, "br"), pp("tl"), pp("tr")));
-  hullp(concat(kp(LC, 0, "br"), kp(LC, 0, "tr"), pp("tr")));
-  hullp(concat(kp(LC - 1, 0, "br"), kp(LC, 0, "bl"), pp("tl")));
-  hullp(concat(kp(LC - 1, 0, "bl"), kp(LC - 1, 0, "br"), pp("tl")));
+  deck();
 }
 
 module key_cuts() {
@@ -651,8 +726,6 @@ module usb_cut() {
 }
 
 // ---- battery bay
-// top surface over the square corner
-module corner_roof() { hullp(concat(kp(LC, LR, "tr"), kp(LC, LR, "br"), vpost(BC_top))); }
 // rails + front and back stops on the bottom plate
 module bat_cradle() {
   r = bore_d / 2;
@@ -777,9 +850,7 @@ module case_body() {
     union() {
       key_well();
       pad_frame();
-      thumb_connectors();
       shell();
-      corner_roof();
       intersection() { linear_extrude(L) offset(delta=-0.5) floor_outer2d(); bosses(); } // grow into the wall, never through it
     }
     boss_holes();
