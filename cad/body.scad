@@ -94,12 +94,17 @@ wall_t = 2.5;
 wall_xy = 4; // walls step out this far from the key well edge ...
 wall_z = -8; // ... and this far down, then go straight to the floor
 web_t = plate_t;
-// neighbour corners of one column (across a row web) become one wall point;
-// across a column web only if closer than this (bigger steps would open a gap beside the key)
-merge_d = 2;
-round_step = 15; // outer corners of the walls: round, one step per this many degrees ...
-round_min = 20; // ... if they turn more than this (deg); smaller turns stay a sharp mitre
-short_len = 6; // wall pieces shorter than this (column steps) get no outer face of their own
+// (wall_t, wall_xy, wall_z also set where the battery + controller sit: keep them)
+shell_r = 2.5; // radius of the round top edge of the case; the walls are 2 x shell_r thick
+shell_fn = 32; // segments of that round edge (around the corners)
+bot_ch = 0.8; // chamfer on the bottom edge of the walls
+rim_drop = 0.4; // rim top below the key edge next to it
+rim_win = 6;
+pad_win = 5; // ... and this length along the stick plate
+lip_max = 3; // where the rim ramps over a step between two columns, it may rise this much over the lower key edge
+fillet_in = 12; // inner corners of the outline (seen from above): fillet radius of the rim path
+ray_n = 360; // rim path points (one per degree around the centre)
+wall_clear = 0.5; // inner wall face: this much more room than the parts inside need
 
 /* [Bottom plate + screw posts] */
 bottom_t = 2;
@@ -294,17 +299,22 @@ module key_well() {
   for (c = [0:LC]) for (r = [0:LR]) multmatrix(key_M(c, r)) keyhole();
   // webs between neighbouring keys
   for (c = [0:LC]) for (r = [0:LR - 1]) hullp(concat(kp(c, r, "tl"), kp(c, r, "tr"), kp(c, r + 1, "bl"), kp(c, r + 1, "br")));
-  for (c = [0:LC - 1]) for (r = [0:LR]) hullp(concat(kp(c, r, "tr"), kp(c, r, "br"), kp(c + 1, r, "tl"), kp(c + 1, r, "bl")));
-  for (c = [0:LC - 1]) for (r = [0:LR - 1]) hullp(concat(kp(c, r, "tr"), kp(c + 1, r, "tl"), kp(c, r + 1, "br"), kp(c + 1, r + 1, "bl")));
+  for (c = [0:LC - 1]) col_web(c);
 }
 
 // ============================================================ stick pad (in the case)
-module pad_rect(inset = 0) { translate([pad_x[0] + inset, pad_y[0] + inset]) square([pad_x[1] - pad_x[0] - 2 * inset, pad_y[1] - pad_y[0] - 2 * inset]); }
+pad_cr = 5; // corner radius of the stick plate outline (the pocket and the plate follow it)
+module pad_rect(inset = 0) {
+  rc = pad_cr - inset;
+  translate([pad_x[0] + inset, pad_y[0] + inset])
+    if (rc > 0.01) offset(r=rc) offset(delta=-rc) square([pad_x[1] - pad_x[0] - 2 * inset, pad_y[1] - pad_y[0] - 2 * inset]);
+    else square([pad_x[1] - pad_x[0] - 2 * inset, pad_y[1] - pad_y[0] - 2 * inset]);
+}
 function pad_screw_pos(corner) =
   let (p = [pad_x[corner == "tl" || corner == "bl" ? 0 : 1], pad_y[corner == "bl" || corner == "br" ? 0 : 1]]) [p.x + (p.x < 0 ? 1 : -1) * pad_screw_inset, p.y + (p.y < 0 ? 1 : -1) * pad_screw_inset];
 module pad_frame() {
   multmatrix(PAD_M) {
-    translate([0, 0, -pad_frame_t]) linear_extrude(pad_frame_t) pad_rect();
+    translate([0, 0, -pad_frame_t]) linear_extrude(pad_frame_t) translate([pad_x[0], pad_y[0]]) square([pad_x[1] - pad_x[0], pad_y[1] - pad_y[0]]);
     for (c = pad_screws) let (p = pad_screw_pos(c)) translate([p.x, p.y, -pad_frame_t - 4]) cylinder(d=5.5, h=4 + eps, $fn=fn_screw);
   }
 }
@@ -374,114 +384,167 @@ boundary = [
   for (c = [LC - 2:-1:0]) each [["K", c, 0, "br", 0, -1], ["K", c, 0, "bl", 0, -1]],
 ]; // closes back to the first entry
 
-// ---- walls = an offset of the top edge outline (world): every wall segment faces straight out
-// from its top edge, and two segments meet in a mitre. So no wall face twists between two keys
-// with different tilts. How far out (reach) and down (drop) each profile point goes comes from
-// the key's own frame (tilted keys reach further), so the walls clear the switches as before.
-// The stick plate is tilted a lot: its walls use the plain values.
-// record of one entry: [top edge, edge bottom vector, foot bottom vector, reaches [bevel, inner foot,
-// outer foot], drops [same]] (all 3-vectors, so records can be averaged)
-function rec(e) =
-  let (M = eM(e), p = eP3(e), t = ap(M, p), bot = ap(M, p - [0, 0, web_t]) - t)
-  e[0] == "P" ?
-    [t, bot, [0, 0, -web_t], [wall_t, wall_xy, wall_xy + wall_t], [-1, wall_z, wall_z]]
-  : let (o = [for (i = [1:3]) ap(M, p + wl(e, i)) - t]) [t, bot, bot, [for (q = o) norm([q.x, q.y])], [for (q = o) q.z]];
-function e_top(e) = ap(eM(e), eP3(e));
-function same_line(a, b) = a[0] == "K" && b[0] == "K" && is_string(a[3]) && is_string(b[3]) && a[4] == b[4] && a[5] == b[5];
-function can_merge(a, b) =
-  same_line(a, b) && (a[1] == b[1] ? a[2] != b[2] : norm(e_top(a) - e_top(b)) < merge_d);
-// a web pair inside one straight wall line: the wall goes on in the same direction on both sides.
-// At the end of a line (battery corner, stick plate, case corners) the key corner must stay exact,
-// or the wall no longer meets the top surface there (a slit opens).
-function merge_at(i) =
-  let (n = len(boundary), a = boundary[i], b = boundary[i + 1])
-  i + 1 < n && can_merge(a, b) && same_line(boundary[(i + n - 1) % n], a) && same_line(b, boundary[(i + 2) % n]);
-// fewer wall points: two corners across a web -> one (their mean)
-function recs(i = 0) =
-  i >= len(boundary) ? []
-  : merge_at(i) ? concat([(rec(boundary[i]) + rec(boundary[i + 1])) / 2], recs(i + 2))
-  : concat([rec(boundary[i])], recs(i + 1));
-RC = recs();
-// outline vertices: a case corner has two entries at one point (the wall direction turns there):
-// [record of the incoming wall, record of the outgoing wall]
-function same_pt(a, b) = norm(a[0] - b[0]) < 0.01;
-OV = let (n = len(RC)) [
-  for (i = [0:n - 1]) if (!same_pt(RC[i], RC[(i + n - 1) % n]))
-    [RC[i], same_pt(RC[i], RC[(i + 1) % n]) ? RC[(i + 1) % n] : RC[i]]
-];
-NV = len(OV);
+// ---- shell: one rim path around the key well + stick plate, walls hang from it
+// The rim path runs around the top edge (seen from above) at the reach the parts inside need:
+// outer corners are round (an arc around the key corner), inner corners get a fillet. Its height
+// follows the key edge next to it, smoothed along the path and never above the keys. A round tool
+// (round top edge, vertical wall, small bottom chamfer) sweeps along the path, so every outer edge
+// of the case has the same radius.
+function rev(v) = [for (i = [len(v) - 1:-1:0]) v[i]];
 function unit2(v) = [v.x, v.y] / norm([v.x, v.y]);
-// outward normal of the outline segment k -> k+1 (the outline runs clockwise seen from above)
-function seg_n(k) = let (t = OV[(k + 1) % NV][0][0] - OV[k][0][0]) unit2([-t.y, t.x]);
+function cross2(a, b) = a.x * b.y - a.y * b.x;
+function meet(n1, c1, n2, c2) = let (d = cross2(n1, n2)) [(c1 * n2.y - c2 * n1.y) / d, (n1.x * c2 - n2.x * c1) / d];
 // offset x with x . n1 = r1 and x . n2 = r2 (mitre); nearly straight: the mean
 function mitre(n1, r1, n2, r2) =
   let (det = n1.x * n2.y - n1.y * n2.x)
   abs(det) < 0.05 ? (n1 * r1 + n2 * r2) / 2 : [(r1 * n2.y - r2 * n1.y) / det, (n1.x * r2 - n2.x * r1) / det];
-// wall profile at vertex k: posts (8 points each) at [top edge, bevel, inner foot, outer foot],
-// then the centres of the two feet (flat list of world points)
-I_POSTS = 16; // first point of the inner foot post (after the edge + bevel posts)
-I_FOOT = 32; // inner foot centre, the outer one follows
-function wpost(q, b) = [for (dx = [-1, 1]) for (dy = [-1, 1]) for (z = [0, 1]) q + [dx * ps / 2, dy * ps / 2, 0] + z * b];
-// profile with the offsets x (2D) of [bevel, inner foot, outer foot] and their drops dz
-function wprof(t, bot, fbot, x, dz) =
-  let (c = [for (j = [0:2]) t + [x[j].x, x[j].y, dz[j]]]) concat(wpost(t, bot), [for (q = c) each wpost(q, fbot)], [c[1], c[2]]);
-function rot2(v, a) = [v.x * cos(a) - v.y * sin(a), v.x * sin(a) + v.y * cos(a)];
-// One reach per wall segment (the larger one of its ends): the sloped face does not twist across
-// the segment when its two ends come from keys with different tilts.
-function seg_r(k) = let (a = OV[k][1][3], b = OV[(k + 1) % NV][0][3]) [for (j = [0:2]) max(a[j], b[j])];
-function t2(k) = [OV[k][0][0].x, OV[k][0][0].y];
-function cross2(a, b) = a.x * b.y - a.y * b.x;
-// ---- outer face: a smooth outline over the top edge
-// Segments shorter than short_len (column steps, jogs) do not get an outer face of their own: the
-// faces of the long segments on both sides meet over them (a "joint"). The inner face keeps every
-// step, so the parts inside keep their space; the outer face only moves out.
-SL = [for (k = [0:NV - 1]) norm(t2((k + 1) % NV) - t2(k))];
-function is_long(k) = SL[k] >= short_len;
-function prev_long(k) = let (s = (k + NV - 1) % NV) is_long(s) ? s : prev_long(s); // long segment before vertex k
-function next_long(k) = is_long(k) ? k : next_long((k + 1) % NV); // long segment after vertex k
-// vertices of the joint of vertex k
-function joint(k) = let (a = (prev_long(k) + 1) % NV, n = (next_long(k) - a + NV) % NV) [for (i = [0:n]) (a + i) % NV];
-// plain mitre point (world 2D) of vertex v for reach j (0: bevel, 2: outer foot)
-function pm(v, j) = t2(v) + mitre(seg_n((v + NV - 1) % NV), seg_r((v + NV - 1) % NV)[j], seg_n(v), seg_r(v)[j]);
-// line of the long segment s: x . n = c. It moves out to cover the plain points of the joints at its ends.
-function seg_c(s, j) =
-  let (n = seg_n(s)) max(concat([t2(s) * n + seg_r(s)[j]], [for (v = concat(joint(s), joint((s + 1) % NV))) pm(v, j) * n]));
-function meet(n1, c1, n2, c2) = let (d = cross2(n1, n2)) [(c1 * n2.y - c2 * n1.y) / d, (n1.x * c2 - n2.x * c1) / d];
-// outer points of the joint at vertex k for reach j, as the list of directions of a fan
-function joint_pts(k, j, us, fan) =
-  let (
-    s1 = prev_long(k), s2 = next_long(k), n1 = seg_n(s1), n2 = seg_n(s2), c1 = seg_c(s1, j), c2 = seg_c(s2, j),
-    rho = min(seg_r(s1)[j], seg_r(s2)[j])
-  ) fan ? let (c = meet(n1, c1 - rho, n2, c2 - rho)) [for (u = us) c + u * rho]
-  : abs(cross2(n1, n2)) > 0.2 ? [meet(n1, c1, n2, c2)]
-  : let (jt = joint(k), m = [for (v = jt) 1 / len(jt)] * [for (v = jt) pm(v, j)]) [m + n1 * (c1 - m * n1) / 2 + n2 * (c2 - m * n2) / 2];
-// profiles at vertex k. A joint that turns out by more than round_min gets a round outer face (a fan,
-// round_step degrees per step) at its last vertex; the inner face stays a square mitre.
-function wprofs(k) =
-  let (
-    a0 = OV[k][0], np = seg_n((k + NV - 1) % NV), nn = seg_n(k),
-    xi = mitre(np, seg_r((k + NV - 1) % NV)[1], nn, seg_r(k)[1]), dz = (OV[k][0][4] + OV[k][1][4]) / 2,
-    n1 = seg_n(prev_long(k)), n2 = seg_n(next_long(k)), ang = acos(max(-1, min(1, n1 * n2))),
-    fan = cross2(n1, n2) < 0 && ang > round_min, last = k == joint(k)[len(joint(k)) - 1],
-    m = fan ? ceil(ang / round_step) : 0,
-    us = !fan ? [n1] : last ? [for (i = [0:m]) rot2(n1, -ang * i / m)] : [n1],
-    p0 = joint_pts(k, 0, us, fan), p2 = joint_pts(k, 2, us, fan)
-  ) [for (i = [0:len(us) - 1]) wprof(a0[0], a0[1], a0[2], [p0[i] - t2(k), xi, p2[i] - t2(k)], dz)];
-WP = [for (k = [0:NV - 1]) each wprofs(k)];
-NP = len(WP);
-echo(str("wall points: ", NV, ", profiles: ", NP, " (boundary entries: ", len(boundary), ")"));
-function feet(w) = [w[I_FOOT], w[I_FOOT + 1]];
-module wall_seg(a, b) {
-  hullp([for (i = [0:I_FOOT - 1]) each [a[i], b[i]]]);
-  // straight down from the feet (their posts) to the floor
-  hullp([
-    for (w = [a, b]) each concat(
-      [for (i = [I_POSTS:I_FOOT - 1]) w[i]],
-      [for (q = feet(w)) for (dx = [-1, 1]) for (dy = [-1, 1]) [q.x + dx * ps / 2, q.y + dy * ps / 2, -1]]
-    ),
-  ]);
+// how far (seen from above) the inner wall face must stay from the top edge point p (key frame M,
+// wall direction d): the old wall foot, wall_xy out and wall_z down in the key frame
+function kreach(M, p, d) = let (t = ap(M, [p.x, p.y, 0]), q = ap(M, [p.x + d.x * wall_xy, p.y + d.y * wall_xy, wall_z]) - t) norm([q.x, q.y]);
+// a point of the top edge: [top (world), post (8 world points), reach]
+// (the post sits post_in inside the key tile: the band sheets overlap the tile, they do not just touch it)
+function vK(c, r, p, d, ins = post_in, dn = post_dn) =
+  let (M = key_M(c, r), q = is_string(p) ? kc(p) : p, iy = is_string(p) ? ins : 0)
+  [ap(M, [q.x, q.y, 0]), post_pts(M, [q.x - sign(q.x) * ins, q.y - sign(q.y) * iy, -dn]), kreach(M, q, d)];
+function vP(corner) =
+  let (q = pc(corner), m = [(pad_x[0] + pad_x[1]) / 2, (pad_y[0] + pad_y[1]) / 2])
+  [ap(PAD_M, [q.x, q.y, 0]), post_pts(PAD_M, [q.x - sign(q.x - m.x) * post_in, q.y - sign(q.y - m.y) * post_in, -post_dn]), wall_xy, 1];
+post_in = 0.4;
+post_dn = 0.5; // ... and this far under the key top: the band starts just under the key edge
+web_in = 0.4;
+// column edges: side 1 = right (br, tr per row), -1 = left; world y of a corner
+function col_edge(c, s) = [for (r = [0:LR]) for (k = s > 0 ? ["br", "tr"] : ["bl", "tl"]) [c, r, k]];
+function cy(q) = ap(key_M(q[0], q[1]), concat(kc(q[2]), [0])).y;
+function vQ(q, d, ins = post_in, dn = post_dn) = vK(q[0], q[1], q[2], d, ins, dn);
+// point on the edge of column c (side s) at world y = yw, in the frame of the nearest row
+function row_at(c, x, yw) = let (ds = [for (r = [0:LR]) abs(ap(key_M(c, r), [x, 0, 0]).y - yw)], m = min(ds)) [for (r = [0:LR]) if (ds[r] == m) r][0];
+function vE(c, s, yw, ins = post_in, dn = post_dn) =
+  let (x = s * kc("tr").x, r = row_at(c, x, yw), M = key_M(c, r), A = ap(M, [x, 0, 0]).y, B = ap(M, [x, 1, 0]).y - A)
+  vK(c, r, [x, (yw - A) / B], [s, 0], ins, dn);
+// ---- webs between two columns: a strip of triangles over the part where both columns are side by
+// side (no fins where one column is longer: that part of its side is the case edge)
+function ladder(L, R, i = 0, j = 0) =
+  i >= len(L) - 1 && j >= len(R) - 1 ? []
+  : (j >= len(R) - 1 || (i < len(L) - 1 && L[i + 1][0].y <= R[j + 1][0].y)) ? concat([[L[i], L[i + 1], R[j]]], ladder(L, R, i + 1, j))
+  : concat([[L[i], R[j], R[j + 1]]], ladder(L, R, i, j + 1));
+module col_web(c) {
+  y0 = max(cy([c, 0, "br"]), cy([c + 1, 0, "bl"]));
+  y1 = min(cy([c, LR, "tr"]), cy([c + 1, LR, "tl"]));
+  // (the posts sit web_in inside the key tiles: the strip overlaps the tiles)
+  function side(cc, s) = concat([vE(cc, s, y0, web_in, 0)], [for (q = col_edge(cc, s)) if (cy(q) > y0 + 0.01 && cy(q) < y1 - 0.01) vQ(q, [s, 0], web_in, 0)], [vE(cc, s, y1, web_in, 0)]);
+  for (t = ladder(side(c, 1), side(c + 1, -1))) hullp(concat(t[0][1], t[1][1], t[2][1]));
 }
-module walls() { for (i = [0:NP - 1]) wall_seg(WP[i], WP[(i + 1) % NP]); }
+// where two columns end at different heights, the rim goes along the side of the longer one
+function back_step(c) =
+  let (yc = cy([c, LR, "tr"]), yn = cy([c + 1, LR, "tl"]))
+  yn > yc + 0.01 ? concat([vE(c + 1, -1, yc)], [for (q = col_edge(c + 1, -1)) if (cy(q) > yc + 0.01 && cy(q) < yn - 0.01) vQ(q, [-1, 0])])
+  : yc > yn + 0.01 ? concat([for (q = rev(col_edge(c, 1))) if (cy(q) < yc - 0.01 && cy(q) > yn + 0.01) vQ(q, [1, 0])], [vE(c, 1, yn)])
+  : [];
+function front_step(c) =
+  let (a = cy([c + 1, 0, "bl"]), b = cy([c, 0, "br"]))
+  b < a - 0.01 ? concat([vE(c, 1, a)], [for (q = rev(col_edge(c, 1))) if (cy(q) < a - 0.01 && cy(q) > b + 0.01) vQ(q, [1, 0])])
+  : a < b - 0.01 ? concat([for (q = col_edge(c + 1, -1)) if (cy(q) > a + 0.01 && cy(q) < b - 0.01) vQ(q, [-1, 0])], [vE(c + 1, -1, b)])
+  : [];
+// the square battery corner: as high as the key corner beside it (not in the plane of the
+// tilted key: that would be a peak)
+function vpost(t) = [for (dx = [-1, 1]) for (dy = [-1, 1]) for (z = [0, -web_t]) t + [dx * ps / 2, dy * ps / 2, z]];
+BC_top = let (p = ap(key_M(LC, LR), concat(bcorner, [0]))) [p.x, p.y, ap(key_M(LC, LR), concat(kc("tr"), [0])).z];
+// top edge, clockwise seen from above (pinky side, back, inner side, stick plate, front)
+V_raw = concat(
+  [for (r = [0:LR]) each [vK(0, r, "bl", [-1, 0]), vK(0, r, "tl", [-1, 0])]],
+  [for (c = [0:LC]) each concat([vK(c, LR, "tl", [0, 1]), vK(c, LR, "tr", [0, 1])], c < LC ? back_step(c) : [])],
+  [[BC_top, vpost(BC_top), max(vK(LC, LR, bcorner, [0, 1])[2], vK(LC, LR, bcorner, [1, 0])[2])]],
+  [for (r = [LR:-1:1]) each [vK(LC, r, "br", [1, 0]), vK(LC, r - 1, "tr", [1, 0])]],
+  [vP("tr"), vP("br"), vP("bl"), vP("tl")],
+  [vK(LC - 1, 0, "bl", [0, -1])],
+  [for (c = [LC - 2:-1:0]) each concat(front_step(c), [vK(c, 0, "br", [0, -1]), vK(c, 0, "bl", [0, -1])])]
+);
+// one record per point (a corner can come twice: end of one side, start of the next)
+V = let (n = len(V_raw)) [
+  for (i = [0:n - 1]) if (norm(V_raw[i][0] - V_raw[(i + 1) % n][0]) > 0.01)
+    let (p = V_raw[(i + n - 1) % n]) [V_raw[i][0], V_raw[i][1], norm(V_raw[i][0] - p[0]) < 0.01 ? max(V_raw[i][2], p[2]) : V_raw[i][2], V_raw[i][3] == 1 ? 1 : 0]
+];
+NV = len(V);
+V2 = [for (v = V) [v[0].x, v[0].y]];
+SR = [for (k = [0:NV - 1]) max(V[k][2], V[(k + 1) % NV][2]) + wall_clear + shell_r]; // rim centre reach per segment
+// The rim path (seen from above) = the outline of the top edge grown by SR (round outer corners),
+// then closed with a disc of radius fillet_in (round inner corners, column steps bridged).
+// Sampled on rays from the centre, clockwise.
+CEN = [for (i = [0:NV - 1]) 1 / NV] * V2;
+function ufn(i) = [cos(-360 * i / ray_n), sin(-360 * i / ray_n)];
+function circ_far(w, u, r) = let (b = w * u, q = b * b - (w * w - r * r)) q < 0 ? -1e9 : -b + sqrt(q);
+// far hit of the ray CEN + t u with segment k grown by SR[k] + g
+function cap_far(k, u, g) =
+  let (
+    a = V2[k], b = V2[(k + 1) % NV], r = SR[k] + g, L = norm(b - a), d = (b - a) / L, n = [-d.y, d.x], w = CEN - a, un = u * n,
+    lin = abs(un) < 1e-9 ? [] : [for (s = [-1, 1]) let (t = (s * r - w * n) / un, h = (w + u * t) * d) if (h >= 0 && h <= L) t]
+  ) max(concat([circ_far(w, u, r), circ_far(CEN - b, u, r)], lin));
+function rfar(u, g) = max([for (k = [0:NV - 1]) if (norm(V2[(k + 1) % NV] - V2[k]) > 1e-6) cap_far(k, u, g)]);
+RA = [for (i = [0:ray_n - 1]) rfar(ufn(i), 0)];
+RB = [for (i = [0:ray_n - 1]) rfar(ufn(i), fillet_in)];
+PB = [for (i = [0:ray_n - 1]) CEN + ufn(i) * RB[i]];
+function dmin(p, i) = min([for (m = [i - 30:i + 30]) norm(p - PB[(m + ray_n) % ray_n])]);
+function erode(i, t, n = 12) = n == 0 ? t : let (dt = fillet_in - dmin(CEN + ufn(i) * t, i)) dt < 0.01 ? t : erode(i, t - dt, n - 1);
+CP2 = [for (i = [0:ray_n - 1]) CEN + ufn(i) * max(RA[i], erode(i, RB[i] - fillet_in))];
+NC = ray_n;
+// nearest top edge point of each path point: [distance, segment k, position along it]
+function near_poly(p) =
+  let (
+    cs = [for (k = [0:NV - 1]) let (a = V2[k], ab = V2[(k + 1) % NV] - a, l2 = ab * ab, u = l2 < 1e-9 ? 0 : max(0, min(1, (p - a) * ab / l2))) [norm(p - a - ab * u), k, u]],
+    m = min([for (c = cs) c[0]])
+  ) [for (c = cs) if (c[0] == m) c][0];
+CN = [for (p = CP2) near_poly(p)];
+CS = [for (j = 0, s = 0; j < NC; s = s + norm(CP2[(j + 1) % NC] - CP2[j]), j = j + 1) s];
+LT = CS[NC - 1] + norm(CP2[0] - CP2[NC - 1]);
+function cdist(a, b) = let (d = abs(CS[a] - CS[b])) min(d, LT - d);
+// rim height: key edge height - rim_drop, then the mean nearby: smooth, and it ramps over the
+// steps between columns (at most lip_max over the lower key edge)
+ZR = [for (c = CN) let (z0 = V[c[1]][0].z, z1 = V[(c[1] + 1) % NV][0].z) z0 + (z1 - z0) * c[2] - rim_drop];
+// smoothing window: rim_win, but short along the stick plate (its tilted edge is followed closely)
+PADJ = [for (j = [0:NC - 1]) if (V[CN[j][1]][3] == 1 || V[(CN[j][1] + 1) % NV][3] == 1) j];
+WIN = [for (j = [0:NC - 1]) let (d = min(concat([1e9], [for (i = PADJ) cdist(i, j)]))) pad_win + (rim_win - pad_win) * min(1, d / 15)];
+function inwin(i, j) = cdist(i, j) <= min(WIN[i], WIN[j]);
+ZE = ZR;
+CW = [for (j = [0:NC - 1]) (norm(CP2[(j + 1) % NC] - CP2[j]) + norm(CP2[j] - CP2[(j + NC - 1) % NC])) / 2 + 0.01];
+ZS = [for (j = [0:NC - 1]) let (ix = [for (i = [0:NC - 1]) if (inwin(i, j)) i]) min(ZR[j] + lip_max, [for (i = ix) CW[i]] * [for (i = ix) ZE[i]] / ([for (i = ix) CW[i]] * [for (i = ix) 1]))];
+echo(str("rim path: ", NV, " edge points, ", NC, " path points, ", round(LT), " mm"));
+// posts of the top edge that the rim piece j -> j+1 hangs from: its two nearest edge points
+// and the edge corners between them
+function cpost(c) = V[c[1]][1] * (1 - c[2]) + V[(c[1] + 1) % NV][1] * c[2];
+function piece_posts(j) =
+  let (
+    a = CN[j], b = CN[(j + 1) % NC], sa = a[1] + a[2], df = ((b[1] + b[2] - sa) % NV + NV) % NV,
+    nv = df > NV / 2 ? 0 : floor(sa + df) - a[1]
+  ) concat([cpost(a)], [for (i = [1:1:nv]) V[(a[1] + i) % NV][1]], [cpost(b)]);
+// wall cross-section (x = out from the rim path, z = up): flat floor, small chamfer outside,
+// vertical faces, round top (radius shell_r, centre at zc)
+function prof(zc) = concat([[-shell_r, 0], [shell_r - bot_ch, 0], [shell_r, bot_ch]], [for (a = [0:15:180]) [shell_r * cos(a), zc + shell_r * sin(a)]]);
+NPF = len(prof(0));
+function cnorm(j) = let (a = CP2[(j + NC - 1) % NC], b = CP2[j], c = CP2[(j + 1) % NC]) unit2([-(c - a).y, (c - a).x]);
+// rim path point j, profile point m (world)
+function ring(j) = let (n = cnorm(j), c = CP2[j]) [for (q = prof(ZS[j] - shell_r)) [c.x + n.x * q.x, c.y + n.y * q.x, q.y]];
+RINGS = [for (j = [0:NC - 1]) ring(j)];
+// the inner end of a band sheet goes a bit into the key edge, so the two overlap (a sheet that
+// only touches the key tile at a point makes a non-manifold vertex)
+function tuck(post, crest) = let (c = post[0], d = unit2([c.x - crest.x, c.y - crest.y])) [for (p = post) p + [d.x * TK[0], d.y * TK[0], TK[1]]];
+TK = [0, 0];
+function crest(j) = let (q = RINGS[j][9]) [q, q - [0, 0, web_t]];
+module shell() {
+  // the wall: one swept solid
+  polyhedron(
+    [for (r = RINGS) each r],
+    [for (j = [0:NC - 1]) for (m = [0:NPF - 1]) let (j1 = (j + 1) % NC, m1 = (m + 1) % NPF) [j1 * NPF + m, j1 * NPF + m1, j * NPF + m1, j * NPF + m]],
+    convexity=10
+  );
+  // the rim band: a sheet (web_t thick) from the key edge to the crest of the round top
+  // (one sheet per pair of neighbouring edge points: a high and a low corner in one hull would
+  // make a thick wedge under the key edge)
+  // Triangles, not quads: a twisted quad as one hull makes a ridge, the rim gets a sawtooth.
+  for (j = [0:NC - 1]) let (ca = crest(j), cb = crest((j + 1) % NC), pc = piece_posts(j), n = len(pc)) {
+      for (i = [0:n - 2]) hullp(concat(tuck(pc[i], ca[0]), tuck(pc[i + 1], ca[0]), ca));
+      hullp(concat(tuck(pc[n - 1], ca[0]), ca, cb));
+    }
+}
 
 // top surface between the key well and the stick plate
 module thumb_connectors() {
@@ -491,7 +554,6 @@ module thumb_connectors() {
   hullp(concat(kp(LC, 0, "br"), kp(LC, 0, "tr"), pp("tr")));
   hullp(concat(kp(LC - 1, 0, "br"), kp(LC, 0, "bl"), pp("tl")));
   hullp(concat(kp(LC - 1, 0, "bl"), kp(LC - 1, 0, "br"), pp("tl")));
-  hullp(concat(kp(LC - 1, 0, "bl"), pp("tl"), pp("bl"))); // closes the corner in front of the middle finger
 }
 
 module key_cuts() {
@@ -525,9 +587,9 @@ module socket_supports() {
         }
 }
 
-// ---- floor outline: outer / inner wall feet
-module floor_outer2d() { polygon([for (w = WP) [w[I_FOOT + 1].x, w[I_FOOT + 1].y]]); }
-module floor_inner2d() { polygon([for (i = [0:NP - 1]) if (norm(WP[i][I_FOOT] - WP[(i + NP - 1) % NP][I_FOOT]) > 0.01) [WP[i][I_FOOT].x, WP[i][I_FOOT].y]]); }
+// ---- floor outline: outer (at the bottom of the chamfer) / inner wall face
+module floor_outer2d() offset(r=shell_r - bot_ch) polygon(CP2);
+module floor_inner2d() offset(r=-shell_r) polygon(CP2);
 
 // ---- screw posts in the wall corners
 // near the boundary entry, against the inner face of the wall (they reach 1 mm into it)
@@ -538,17 +600,15 @@ function boss_near(i) =
       let (t = ap(PAD_M, eP3(e)), w = ap(PAD_M, eP3(e) + [d.x, d.y, 0]) - t) t + [w.x, w.y, 0] / norm([w.x, w.y]) * o
     : ap(eM(e), concat(eP(e), [0]) + [d.x * o, d.y * o, wall_z])
   ) [q.x, q.y];
-// closest point to p on the inner wall face (segment k of the inner feet), as [distance, point, normal]
+// closest point to p on the rim path (segment k), as [distance, point, inward normal]
 function on_seg(p, k) =
-  let (
-    a = WP[k][I_FOOT], b = WP[(k + 1) % NP][I_FOOT], a2 = [a.x, a.y], ab = [b.x, b.y] - a2,
-    t = max(0, min(1, (p - a2) * ab / (ab * ab))), c = a2 + ab * t
-  ) [norm(p - c), c, unit2([-ab.y, ab.x])];
+  let (a = CP2[k], ab = CP2[(k + 1) % NC] - a, t = max(0, min(1, (p - a) * ab / (ab * ab))), c = a + ab * t)
+  [norm(p - c), c, unit2([ab.y, -ab.x])];
 function boss_pos(i) =
   let (
-    p = boss_near(i), cs = [for (k = [0:NP - 1]) if (norm(WP[(k + 1) % NP][I_FOOT] - WP[k][I_FOOT]) > 0.01) on_seg(p, k)],
+    p = boss_near(i), cs = [for (k = [0:NC - 1]) if (norm(CP2[(k + 1) % NC] - CP2[k]) > 0.01) on_seg(p, k)],
     m = min([for (c = cs) c[0]]), c = [for (c = cs) if (c[0] == m) c][0]
-  ) c[1] - c[2] * (boss_d / 2 - 1);
+  ) c[1] + c[2] * (shell_r + boss_d / 2 - 1);
 // extra posts in the battery bay: behind the tube end block, and in the front corner
 all_boss = [for (i = boss_at) boss_pos(i)];
 module bosses() {
@@ -576,14 +636,23 @@ module mcu_cradle() {
   translate([x1 - 2, y0, 0]) cube([2, mcu_back - y0, mcu_standoff]);
   translate([x0, y0, 0]) cube([x1 - x0, 2, mcu_standoff]);
 }
+usb_ch = 1; // chamfer around the USB opening, outside
+// outer face of the back wall at the USB opening
+usb_out = max([for (p = CP2) if (abs(p.x - mcu_x - usb_dx) < usb_w / 2 + 3 && p.y > mcu_back) p.y]) + shell_r;
 module usb_cut() {
-  translate([mcu_x + usb_dx, mcu_back - 1, usb_z]) rotate([-90, 0, 0])
-      linear_extrude(wall_t + wall_xy + 10) offset(r=1.5) offset(delta=-1.5) square([usb_w, usb_h], center=true);
+  module rr(g, h) linear_extrude(h) offset(r=1.5 + g) offset(delta=-1.5) square([usb_w, usb_h], center=true);
+  translate([mcu_x + usb_dx, 0, usb_z]) rotate([-90, 0, 0]) {
+      translate([0, 0, mcu_back - 1]) rr(0, usb_out - mcu_back + 3);
+      hull() {
+        translate([0, 0, usb_out - usb_ch]) rr(0, 0.01);
+        translate([0, 0, usb_out]) rr(usb_ch, 1);
+      }
+    }
 }
 
 // ---- battery bay
 // top surface over the square corner
-module corner_roof() { hullp(concat(kp(LC, LR, "tr"), kp(LC, LR, "br"), post_pts(key_M(LC, LR), bcorner))); }
+module corner_roof() { hullp(concat(kp(LC, LR, "tr"), kp(LC, LR, "br"), vpost(BC_top))); }
 // rails + front and back stops on the bottom plate
 module bat_cradle() {
   r = bore_d / 2;
@@ -709,7 +778,7 @@ module case_body() {
       key_well();
       pad_frame();
       thumb_connectors();
-      walls();
+      shell();
       corner_roof();
       intersection() { linear_extrude(L) offset(delta=-0.5) floor_outer2d(); bosses(); } // grow into the wall, never through it
     }
