@@ -21,7 +21,7 @@ This keyboard is inspired by the [Charybdis](https://github.com/Bastardkb/Charyb
 
 ![Turntable view of the 3D-printable case](docs/keyboard_demo.gif)
 
-*Demo: the case rendered in OpenSCAD (`cad/body.scad`, rebuild with `make -C cad demo`).*
+*Demo: turntable view of the 3D-printable case.*
 
 The ESP32 acts as a Bluetooth Low Energy (BLE) Human Interface Device (HID),
 mapping analog stick input to keyboard signals.
@@ -50,18 +50,23 @@ make firmware flash monitor  # all three steps
 
 ## Hardware / 3D Print
 
-The case is parametric in `cad/body.scad` (Charybdis-style key well for Kailh Choc v1,
-Hall-effect thumbstick, ESP32-C3 Super Mini). Needs [OpenSCAD](https://openscad.org/).
+The case is parametric in [build123d](https://github.com/gumyr/build123d) under `cad/b3d/`
+(Charybdis-style key well for MX switches, Hall-effect thumbstick, ESP32-C3 Super Mini, 18650 battery).
+Requires Python 3.12 with the packages in `cad/b3d/requirements.txt` (installed in `cad/b3d/.venv`).
 
 ```bash
-make cad                        # macOS app at /Applications/OpenSCAD.app
-make cad OPENSCAD=openscad      # Homebrew or any other OpenSCAD on your PATH
+make cad                        # builds all 5 STLs (+ STEP files) and runs clearance checks
 ```
 
 This writes `case.stl`, `stick_plate.stl`, `stick_carrier.stl`, `knob.stl`
-and `bottom.stl` into `cad/`. The switches are soldered directly (no hot-swap sockets). STLs are not tracked in git. `cad/keyboard.3mf` holds the print settings.
+and `bottom.stl` into `cad/`, and corresponding `.step` files into `cad/b3d/`.
+The switches are soldered directly (no hot-swap sockets). STLs are not tracked in git. `cad/keyboard.3mf` holds the print settings.
 
-To rebuild the turntable GIF in the Overview, run `make -C cad demo OPENSCAD=openscad` (needs ImageMagick).
+To run only the automated B-rep clearance checks:
+
+```bash
+make -C cad check
+```
 
 Parts: M2 screws, Kailh Choc v1 switches, Hall-effect thumbstick (PS4/PS5 size, ALPS RKJXV footprint).
 
@@ -72,7 +77,7 @@ Parts: M2 screws, Kailh Choc v1 switches, Hall-effect thumbstick (PS4/PS5 size, 
 - `src/bluetooth.rs`: BLE stack and HID service.
 - `src/hardware/`: `mod.rs` (peripheral layer), `analog_stick.rs` (joystick-to-key state machine), `keys.rs` (key input, placeholder), `hardware_bridge_esp32.rs` (ESP32 ADC).
 - `src/types.rs`: Shared value types (AdcValue, HidCode).
-- `cad/`: `body.scad` (parametric case), `demo.scad` (turntable render), `Makefile` (builds the STLs and the GIF), `keyboard.3mf` (slicer project).
+- `cad/`: `b3d/` (build123d parametric CAD: `geometry.py`, `case.py`, `parts.py`, `check.py`), `Makefile` (builds all 5 STLs/STEPs and runs checks), `keyboard.3mf` (slicer project).
 - `docs/`: Pinout, and the turntable demo GIF.
 - `Makefile`: Firmware and CAD build targets.
 
